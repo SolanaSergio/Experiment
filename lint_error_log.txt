@@ -1,0 +1,109 @@
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\App.tsx
+   61:22  error    'e' is defined but never used                                                                                                                   @typescript-eslint/no-unused-vars
+   97:18  error    'e' is defined but never used                                                                                                                   @typescript-eslint/no-unused-vars
+  122:8   warning  React Hook useEffect has missing dependencies: 'addLog', 'setSimulation', and 'simulation'. Either include them or remove the dependency array  react-hooks/exhaustive-deps
+  400:8   warning  React Hook useCallback has a missing dependency: 'stats.generation'. Either include it or remove the dependency array                           react-hooks/exhaustive-deps
+  427:22  error    'e' is defined but never used                                                                                                                   @typescript-eslint/no-unused-vars
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\EvolutionChart.tsx
+  37:56  error  Unexpected any. Specify a different type                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    @typescript-eslint/no-explicit-any
+  75:40  error  Error: Cannot create components during render
+
+Components created during render will reset their state each time they are created. Declare components outside of render.
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\EvolutionChart.tsx:75:40
+  73 |                         domain={[0, 'auto']}
+  74 |                     />
+> 75 |                     <Tooltip content={<CustomTooltip />} cursor={{ stroke: '#ffffff20' }} />
+     |                                        ^^^^^^^^^^^^^ This component is created during render
+  76 |                     <Area
+  77 |                         type="monotone"
+  78 |                         dataKey="best"
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\EvolutionChart.tsx:37:27
+  35 |     }
+  36 |
+> 37 |     const CustomTooltip = ({ active, payload, label }: any) => {
+     |                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 38 |         if (active && payload && payload.length) {
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 39 |             return (
+     ΓÇª
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 53 |         return null;
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 54 |     };
+     | ^^^^^^ The component is created during render here
+  55 |
+  56 |     return (
+  57 |         <div className="w-full h-full" style={{ minHeight: 140 }}>  react-hooks/static-components
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\NeuralVisualizer.tsx
+    9:7   error  'PULSE_DURATION_MS' is assigned a value but never used                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          @typescript-eslint/no-unused-vars
+   10:7   error  'FIRE_GLOW_DECAY_MS' is assigned a value but never used                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         @typescript-eslint/no-unused-vars
+  151:58  error  Error: Cannot access variable before it is declared
+
+`drawDynamic` is accessed before it is declared, which prevents the earlier access from updating when this value changes over time.
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\NeuralVisualizer.tsx:151:58
+  149 |         const canvas = dynamicCanvasRef.current;
+  150 |         if (!canvas) {
+> 151 |             animationRef.current = requestAnimationFrame(drawDynamic);
+      |                                                          ^^^^^^^^^^^ `drawDynamic` accessed before it is declared
+  152 |             return;
+  153 |         }
+  154 |         const ctx = canvas.getContext('2d');
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\NeuralVisualizer.tsx:148:5
+  146 |     }, [genome, width, height]);
+  147 |
+> 148 |     const drawDynamic = useCallback(() => {
+      |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 149 |         const canvas = dynamicCanvasRef.current;
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 150 |         if (!canvas) {
+      ΓÇª
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 219 |         animationRef.current = requestAnimationFrame(drawDynamic);
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+> 220 |     }, [genome, phenotype, width, height]);
+      | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `drawDynamic` is declared here
+  221 |
+  222 |     useEffect(() => {
+  223 |         drawStatic();  react-hooks/immutability
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\components\TelemetryDashboard.tsx
+  10:52  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  15:34  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\core\Creature.ts
+  146:37  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\hooks\useSoundEffects.ts
+  14:20  error  'setVolume' is assigned a value but never used  @typescript-eslint/no-unused-vars
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\neat\Gene.ts
+  26:15  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  35:27  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  71:15  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  81:27  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\neat\Genome.ts
+  19:15  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  27:27  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  29:41  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  30:53  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\neat\NEATController.ts
+  207:20  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  218:23  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  227:45  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+C:\Users\sergi\OneDrive\Desktop\genesis\src\neat\Species.ts
+  71:15  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  82:27  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+  85:48  error  Unexpected any. Specify a different type  @typescript-eslint/no-explicit-any
+
+Γ£û 28 problems (26 errors, 2 warnings)
+
