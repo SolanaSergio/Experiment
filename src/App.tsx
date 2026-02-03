@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
 import { Simulation } from './core/Simulation';
+import type { SimulationConfig } from './core/SimulationConfig';
+import { DEFAULT_CONFIG } from './core/SimulationConfig';
 import { useSimulationStore } from './store/useSimulationStore';
 import { NeuralVisualizer } from './components/NeuralVisualizer';
 import { TelemetryDashboard } from './components/TelemetryDashboard';
 import { PopulationGrid } from './components/PopulationGrid';
 import { NetworkStats } from './components/NetworkStats';
 import { ControlPanel } from './components/ControlPanel';
+import { ConfigPanel } from './components/ConfigPanel';
 import { CreatureDetails } from './components/CreatureDetails';
 import { SystemLog } from './components/SystemLog';
 import { useSoundEffects } from './hooks/useSoundEffects';
@@ -26,11 +29,15 @@ function App() {
     const CAMERA_SMOOTHING = 0.08;
     const CAMERA_DEADZONE = 50;
 
+    const initSimRef = useRef<Simulation | null>(null);
+    const lastFrameTimeRef = useRef<number>(performance.now() / 1000);
+    const physicsAccumulatorRef = useRef<number>(0);
     const [isInit, setIsInit] = useState(false);
-    const [showTerminal, setShowTerminal] = useState(false); // Default to collapsed
+    const [showTerminal, setShowTerminal] = useState(false);
     const [activeTab, setActiveTab] = useState<'neural' | 'stats'>('neural');
     const [showSensors, setShowSensors] = useState(true);
     const [serverStatus, setServerStatus] = useState<'online' | 'offline'>('offline');
+    const [config, setConfigState] = useState<SimulationConfig>({ ...DEFAULT_CONFIG });
 
     const {
         simulation,
@@ -50,6 +57,9 @@ function App() {
         addLog,
         reset
     } = useSimulationStore();
+
+    // Use creature from current sim when available so we never use a disposed body reference
+    const liveSelectedCreature = simulation?.creatures.find(c => c.id === selectedCreatureId) ?? selectedCreature ?? null;
 
     // Check Server Status
     useEffect(() => {
@@ -100,12 +110,22 @@ function App() {
         }
     };
 
-    // Initialize Simulation
+    const handleConfigChange = useCallback((partial: Partial<SimulationConfig>) => {
+        if (simulation) {
+            simulation.setConfig(partial);
+            setConfigState({ ...simulation.config });
+            addLog(`Config updated: ${Object.keys(partial).join(', ')}`, 'info');
+        }
+    }, [simulation, addLog]);
+
+    // Initialize Simulation (run once on mount)
     useEffect(() => {
         const initSim = async () => {
             const sim = new Simulation();
-            await sim.init(); // Wait for WASM
+            await sim.init();
+            initSimRef.current = sim;
             setSimulation(sim);
+            setConfigState({ ...sim.config });
             setIsInit(true);
 
             addLog('Genesis Neural Lab initialized', 'success');
@@ -117,9 +137,9 @@ function App() {
         initSim();
 
         return () => {
-            if (simulation) simulation.stop();
+            if (initSimRef.current) initSimRef.current.stop();
         };
-    }, []);
+    }, [setSimulation, addLog]);
 
     // Simulation Loop Strategy
     useEffect(() => {
@@ -149,12 +169,23 @@ function App() {
             return;
         }
 
-        // Physics Loop (Driven by Render Loop for now)
+        // Fixed timestep: one physics step per frame to avoid Rapier WASM "recursive use" errors.
+        // Accumulator still tracks time for consistent sim speed when timeScale > 1.
+        const dt = config.physicsDt;
         if (isRunning) {
-            const steps = Math.ceil(timeScale);
-            for (let i = 0; i < steps; i++) {
+            const now = performance.now() / 1000;
+            let frameTime = now - lastFrameTimeRef.current;
+            lastFrameTimeRef.current = now;
+            if (frameTime > 0.25) frameTime = 0.25; // avoid spiral of death
+            physicsAccumulatorRef.current += frameTime * timeScale;
+            if (physicsAccumulatorRef.current >= dt) {
                 sim.update();
+                physicsAccumulatorRef.current -= dt;
+                // Cap accumulator to prevent runaway catch-up after long pause
+                if (physicsAccumulatorRef.current > dt * 2) physicsAccumulatorRef.current = dt;
             }
+        } else {
+            lastFrameTimeRef.current = performance.now() / 1000;
         }
 
         const ctx = canvas.getContext('2d');
@@ -181,9 +212,14 @@ function App() {
             selectCreature(selected.id);
         }
 
-        // Smooth camera follow
+        // Smooth camera follow (guard: body may be disposed after generation spawn)
         if (selected) {
-            const bodyPos = selected.body.translation();
+            let bodyPos: { x: number; y: number };
+            try {
+                bodyPos = selected.body.translation();
+            } catch {
+                bodyPos = { x: cameraRef.current.x, y: cameraRef.current.y };
+            }
 
             const targetX = -bodyPos.x + logicalWidth * 0.4;
             const targetY = -bodyPos.y + logicalHeight * 0.6;
@@ -298,9 +334,14 @@ function App() {
 
         // Draw Creatures
         creatures.forEach(c => {
+            let cPos: { x: number; y: number };
+            try {
+                cPos = c.body.translation();
+            } catch {
+                return; // Body disposed (e.g. just after spawn)
+            }
             const alpha = c.isDead ? 0.3 : 1;
             const isSel = c.id === selectedCreatureId;
-            const cPos = c.body.translation();
 
             // Draw Rays
             if (isSel && showSensors && !c.isDead && c.rayResults) {
@@ -327,8 +368,14 @@ function App() {
             }
 
             const drawPart = (b: RAPIER.RigidBody, color: string, halfW: number, halfH: number) => {
-                const pos = b.translation();
-                const rot = b.rotation();
+                let pos: { x: number; y: number };
+                let rot: number;
+                try {
+                    pos = b.translation();
+                    rot = b.rotation();
+                } catch {
+                    return;
+                }
 
                 ctx.save();
                 ctx.translate(pos.x, pos.y);
@@ -391,13 +438,21 @@ function App() {
         ctx.font = '12px ui-monospace, monospace';
         ctx.fillStyle = '#94a3b8';
         ctx.textAlign = 'left';
-        ctx.fillText(`TARGET: ${selected?.id || 'Scanning...'}  ·  DIST: ${((selected?.body.translation().x || 0) / 100).toFixed(1)}m`, 20, 24);
+        let distStr = '—';
+        if (selected) {
+            try {
+                distStr = `${(selected.body.translation().x / 100).toFixed(1)}m`;
+            } catch {
+                distStr = '—';
+            }
+        }
+        ctx.fillText(`TARGET: ${selected?.id || 'Scanning...'}  ·  DIST: ${distStr}`, 20, 24);
 
         ctx.textAlign = 'right';
         ctx.fillText(`FPS: 60  ·  ENTITIES: ${creatures.length}  ·  GEN: ${stats.generation}`, logicalWidth - 20, 24);
 
         animationRef.current = requestAnimationFrame(render);
-    }, [simulation, isInit, isRunning, timeScale, selectedCreatureId, selectCreature, showSensors]);
+    }, [simulation, isRunning, timeScale, config.physicsDt, selectedCreatureId, selectCreature, showSensors, stats.generation]);
 
     useEffect(() => {
         animationRef.current = requestAnimationFrame(render);
@@ -555,16 +610,16 @@ function App() {
                             {activeTab === 'neural' ? (
                                 <div className="h-[380px] w-full overflow-hidden rounded-xl">
                                     <NeuralVisualizer
-                                        genome={selectedCreature?.genome || null}
-                                        phenotype={selectedCreature?.brain || null}
-                                        currentTick={selectedCreature?.timer || 0}
+                                        genome={liveSelectedCreature?.genome || null}
+                                        phenotype={liveSelectedCreature?.brain || null}
+                                        currentTick={liveSelectedCreature?.timer || 0}
                                         width={386}
                                         height={380}
                                     />
                                 </div>
                             ) : (
                                 <div className="p-3">
-                                    <NetworkStats genome={selectedCreature?.genome || null} />
+                                    <NetworkStats genome={liveSelectedCreature?.genome || null} />
                                 </div>
                             )}
                         </div>
@@ -586,7 +641,7 @@ function App() {
                                 <Eye className="w-3.5 h-3.5" />
                                 Selected Specimen
                             </h3>
-                            <CreatureDetails creature={selectedCreature} />
+                            <CreatureDetails creature={liveSelectedCreature} />
                         </div>
                     </div>
                 </aside>
@@ -648,7 +703,14 @@ function App() {
                             />
                         </div>
 
-                        <div className="bg-slate-950/60 rounded-2xl border border-white/5 p-4 flex-1 flex flex-col min-h-[400px]">
+                        <div className="bg-slate-950/60 rounded-2xl border border-white/5 p-4">
+                            <ConfigPanel
+                                config={config}
+                                onConfigChange={handleConfigChange}
+                            />
+                        </div>
+
+                        <div className="bg-slate-950/60 rounded-2xl border border-white/5 p-4 flex-1 flex flex-col min-h-[300px]">
                             <h3 className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-3">
                                 Population Map
                             </h3>

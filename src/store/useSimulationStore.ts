@@ -37,9 +37,9 @@ const defaultStats: SimulationStats = {
     bestFitness: 0,
     avgFitness: 0,
     aliveCount: 0,
-    totalPopulation: 40,
+    totalPopulation: 50,
     eliteCount: 0,
-    mutationRate: 0.12,
+    mutationRate: 0.8,
     speciesDiversity: 0,
     avgEnergy: 100,
     avgSpeed: 0,
@@ -104,6 +104,9 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
             const found = sim.creatures.find(c => c.id === selectedId);
             if (found) {
                 selectedCreature = found;
+            } else {
+                // Selected creature no longer in sim (e.g. after spawn) – clear to avoid using disposed body
+                selectedCreature = null;
             }
         } else if (sim.creatures.length > 0) {
             const best = [...sim.creatures].sort((a, b) => b.fitness - a.fitness)[0];
@@ -115,7 +118,8 @@ export const useSimulationStore = create<SimulationStore>((set, get) => ({
             stats,
             creatures,
             generationHistory: sim.generationRecords,
-            selectedCreature
+            selectedCreature,
+            ...(selectedCreature === null && selectedId != null ? { selectedCreatureId: null } : {})
         });
     },
 

@@ -1,20 +1,17 @@
 import RAPIER from '@dimforge/rapier2d-compat';
+import type { SimulationConfig } from './SimulationConfig';
 
 export class PhysicsWorld {
     world: RAPIER.World | null = null;
 
-    // Singleton instance access if needed, though we will likely manage this via the Simulation class
-
-    async init() {
-        await RAPIER.init();
-        const gravity = { x: 0.0, y: 9.81 }; // RAPIER uses positive Y down usually, or verify coordinate system. 
-        // Standard game dev 2D: Y is down if canvas based usually. but in math Y is up.
-        // MatterJS: Y is down.
-        // Rapier: Agnostic. Let's stick to standard Y down (Gravity > 0) to match Canvas coords for simplicity, 
-        // or Y up (Gravity < 0) and flip rendering. 
-        // Let's stick to MatterJS convention: Physics coordinates match Canvas coordinates (Y down).
-
+    async init(config?: Pick<SimulationConfig, 'physicsDt' | 'gravity'>) {
+        // Rapier WASM glue expects a single options object to avoid deprecation; TS types say no args
+        await (RAPIER.init as (opts?: {}) => Promise<void>)({});
+        const gravity = { x: 0.0, y: config?.gravity ?? 9.81 };
         this.world = new RAPIER.World(gravity);
+        // Fixed timestep for deterministic, stable simulation (research best practice)
+        const dt = config?.physicsDt ?? 1 / 60;
+        this.world.integrationParameters.dt = dt;
     }
 
     step() {
@@ -24,8 +21,17 @@ export class PhysicsWorld {
 
     clear() {
         if (this.world) {
-            this.world.free();
+            // Use setTimeout to defer the free() call to next tick
+            // This avoids "attempted to take ownership while borrowed" errors
+            const worldToFree = this.world;
             this.world = null;
+            setTimeout(() => {
+                try {
+                    worldToFree.free();
+                } catch (e) {
+                    console.warn('Physics world cleanup deferred:', e);
+                }
+            }, 0);
         }
     }
 

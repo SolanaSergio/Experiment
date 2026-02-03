@@ -1,6 +1,8 @@
 import RAPIER from '@dimforge/rapier2d-compat';
 import { Genome } from '../neat/Genome';
 import { Phenotype } from '../neat/Phenotype';
+import type { SimulationConfig } from './SimulationConfig';
+import { DEFAULT_CONFIG } from './SimulationConfig';
 
 // Collision Categories (Bitmasks)
 const CATEGORY_GROUND = 0x0001;
@@ -27,7 +29,10 @@ export class Creature {
 
     private initialX: number;
     public timer: number = 0;
-    private maxTimer: number = 3000;
+    private maxTimer: number;
+    private motorStrength: number;
+    private motorDamping: number;
+    private jointLimitRad: number;
     private stagnationCounter: number = 0;
     private lastX: number = 0;
 
@@ -46,16 +51,24 @@ export class Creature {
         gapAhead: number;
     } = { groundAhead: 1, obstacleDistance: 1, gapAhead: 1 };
 
-    constructor(world: RAPIER.World, x: number, y: number, genome: Genome) {
+    constructor(world: RAPIER.World, x: number, y: number, genome: Genome, config: SimulationConfig = DEFAULT_CONFIG) {
         this.id = Math.random().toString(36).substr(2, 9).toUpperCase();
         this.initialX = x;
         this.lastX = x;
+        this.maxTimer = config.episodeLength;
+        this.motorStrength = config.motorStrength;
+        this.motorDamping = config.motorDamping;
+        this.jointLimitRad = (config.jointLimitDegrees * Math.PI) / 180;
 
         this.genome = genome;
-        this.brain = new Phenotype(genome);
+        this.brain = new Phenotype(genome, { refractoryTicks: config.snnRefractoryTicks });
 
         this.hue = Math.floor(Math.random() * 360);
         this.color = `hsl(${this.hue}, 75%, 55%)`;
+
+        const bodyHalfWidth = config.bodyWidth / 2;
+        const bodyHalfHeight = config.bodyHeight / 2;
+        const legHalfLength = config.legLength / 2;
 
         // 1. Main Body
         const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
@@ -64,11 +77,11 @@ export class Creature {
             .setAngularDamping(0.5);
         this.body = world.createRigidBody(bodyDesc);
 
-        const bodyCollider = RAPIER.ColliderDesc.cuboid(22, 11) // Half-extents (44x22 -> 22x11)
+        const bodyCollider = RAPIER.ColliderDesc.cuboid(bodyHalfWidth, bodyHalfHeight)
             .setDensity(0.5)
-            .setFriction(0.6)
+            .setFriction(config.friction)
             .setRestitution(0.1)
-            .setCollisionGroups((CATEGORY_CREATURE << 16) | CATEGORY_GROUND); // Interact only with ground
+            .setCollisionGroups((CATEGORY_CREATURE << 16) | CATEGORY_GROUND);
         world.createCollider(bodyCollider, this.body);
 
         // 2. Legs
@@ -76,38 +89,46 @@ export class Creature {
             .setLinearDamping(0.5)
             .setAngularDamping(0.5);
 
+        const legOffsetX = bodyHalfWidth * 0.73;
+        const legOffsetY = bodyHalfHeight + legHalfLength * 0.55;
+
         // Left Leg
-        legDesc.setTranslation(x - 16, y + 24);
+        legDesc.setTranslation(x - legOffsetX, y + legOffsetY);
         this.legL = world.createRigidBody(legDesc);
-        const legCollider = RAPIER.ColliderDesc.cuboid(5, 22) // 10x44 -> 5x22
+        const legCollider = RAPIER.ColliderDesc.cuboid(5, legHalfLength)
             .setDensity(0.8)
-            .setFriction(1.2) // High friction for grip
+            .setFriction(config.friction * 1.2)
             .setCollisionGroups((CATEGORY_CREATURE << 16) | CATEGORY_GROUND);
         world.createCollider(legCollider, this.legL);
 
         // Right Leg
-        legDesc.setTranslation(x + 16, y + 24);
+        legDesc.setTranslation(x + legOffsetX, y + legOffsetY);
         this.legR = world.createRigidBody(legDesc);
         world.createCollider(legCollider, this.legR);
 
         // 3. Joints (Revolute with Motor)
+        const jointAnchorY = bodyHalfHeight * 0.73;
+        const legAnchorY = -legHalfLength * 0.91;
+
         const jointParamsL = RAPIER.JointData.revolute(
-            { x: -16, y: 8 },  // Anchor A (Body relative)
-            { x: 0, y: -20 }   // Anchor B (Leg relative)
+            { x: -legOffsetX, y: jointAnchorY },
+            { x: 0, y: legAnchorY }
         );
-        // jointParamsL.limitsEnabled = true; // Optional: Limit angle to prevent 360 spin
-        // jointParamsL.setsLimits(-Math.PI / 2, Math.PI / 2);
         this.jointL = world.createImpulseJoint(jointParamsL, this.body, this.legL, true);
 
         const jointParamsR = RAPIER.JointData.revolute(
-            { x: 16, y: 8 },
-            { x: 0, y: -20 }
+            { x: legOffsetX, y: jointAnchorY },
+            { x: 0, y: legAnchorY }
         );
         this.jointR = world.createImpulseJoint(jointParamsR, this.body, this.legR, true);
 
-        // Initialize motors securely
-        (this.jointL as RAPIER.RevoluteImpulseJoint).configureMotorModel(RAPIER.MotorModel.ForceBased);
-        (this.jointR as RAPIER.RevoluteImpulseJoint).configureMotorModel(RAPIER.MotorModel.ForceBased);
+        // Initialize motors (ForceBased = predictable torque limits) and joint limits (best practice)
+        const revL = this.jointL as RAPIER.RevoluteImpulseJoint;
+        const revR = this.jointR as RAPIER.RevoluteImpulseJoint;
+        revL.configureMotorModel(RAPIER.MotorModel.ForceBased);
+        revR.configureMotorModel(RAPIER.MotorModel.ForceBased);
+        revL.setLimits(-this.jointLimitRad, this.jointLimitRad);
+        revR.setLimits(-this.jointLimitRad, this.jointLimitRad);
     }
 
     // Muscle state for smoothing SNN spikes
@@ -118,6 +139,14 @@ export class Creature {
         this.timer++;
         this.timeAlive = this.timer / 60;
 
+        try {
+            this.updateInternal(world);
+        } catch {
+            this.isDead = true;
+        }
+    }
+
+    private updateInternal(world: RAPIER.World) {
         const pos = this.body.translation();
         const angle = this.body.rotation();
 
@@ -135,25 +164,22 @@ export class Creature {
         const rayRange = 300;
 
         const cast = (dir: { x: number, y: number }, dist: number) => {
-            const ray = new RAPIER.Ray(eyePos, dir);
-            // interact with ground (0x0001)
-            // Ray intersection needs careful filtering if using groups. 
-            // world.castRay(ray, maxToi, solid, filter_groups)
-            const hit = world.castRay(ray, dist, true, (CATEGORY_GROUND));
-            // Note: castRay returns RayColliderToi | null
-            // filter: default is everything. We want to hit ground.
-            // If we pass undefined for filter, it hits everything.
-            // We only care about ground detection for gaps.
+            try {
+                const ray = new RAPIER.Ray(eyePos, dir);
+                const hit = world.castRay(ray, dist, true, CATEGORY_GROUND);
 
-            if (hit) {
-                const toi = (hit as unknown as { toi: number }).toi;
-                return {
-                    start: eyePos,
-                    end: ray.pointAt(toi),
-                    hit: true,
-                    distance: toi / dist,
-                    point: ray.pointAt(toi)
-                };
+                if (hit) {
+                    const toi = (hit as unknown as { toi: number }).toi;
+                    return {
+                        start: eyePos,
+                        end: ray.pointAt(toi),
+                        hit: true,
+                        distance: toi / dist,
+                        point: ray.pointAt(toi)
+                    };
+                }
+            } catch {
+                // Raycast failed, return default
             }
             return {
                 start: eyePos,
@@ -178,12 +204,16 @@ export class Creature {
 
         // 2. Physics Inputs
         const checkGrounded = (body: RAPIER.RigidBody) => {
-            const p = body.translation();
-            const r = body.rotation();
-            const downDir = { x: Math.cos(r + Math.PI / 2), y: Math.sin(r + Math.PI / 2) };
-            const ray = new RAPIER.Ray(p, downDir);
-            const hit = world.castRay(ray, 25, true, CATEGORY_GROUND); // 25 = leg halfheight + bit more
-            return hit ? 1 : 0;
+            try {
+                const p = body.translation();
+                const r = body.rotation();
+                const downDir = { x: Math.cos(r + Math.PI / 2), y: Math.sin(r + Math.PI / 2) };
+                const ray = new RAPIER.Ray(p, downDir);
+                const hit = world.castRay(ray, 25, true, CATEGORY_GROUND);
+                return hit ? 1 : 0;
+            } catch {
+                return 0;
+            }
         };
 
         const contactL = checkGrounded(this.legL);
@@ -241,13 +271,18 @@ export class Creature {
         const targetAngleR = val1 * (Math.PI / 2.2);
 
         // Strength: 0..1 -> Use directly
-        const stiffL = (m[2] + 0.2) * 100000; // Base stiffness
-        const stiffR = (m[3] + 0.2) * 100000;
+        const stiffL = (m[2] + 0.2) * this.motorStrength;
+        const stiffR = (m[3] + 0.2) * this.motorStrength;
 
         // Use Motors to reach target angle relative to body
         // configureMotorPosition(targetPos, stiffness, damping)
-        (this.jointL as RAPIER.RevoluteImpulseJoint).configureMotorPosition(targetAngleL, stiffL, 1000);
-        (this.jointR as RAPIER.RevoluteImpulseJoint).configureMotorPosition(targetAngleR, stiffR, 1000);
+        // Safety check: Ensure values are valid numbers to prevent Rapier WASM errors
+        if (Number.isFinite(targetAngleL) && Number.isFinite(stiffL)) {
+            (this.jointL as RAPIER.RevoluteImpulseJoint).configureMotorPosition(targetAngleL, stiffL, this.motorDamping);
+        }
+        if (Number.isFinite(targetAngleR) && Number.isFinite(stiffR)) {
+            (this.jointR as RAPIER.RevoluteImpulseJoint).configureMotorPosition(targetAngleR, stiffR, this.motorDamping);
+        }
 
         // 5. Fitness & Status
         const dist = (pos.x - this.initialX) / 100;
@@ -286,6 +321,7 @@ export class Creature {
         }
     }
 
+    /** Call when creature is removed from the world (e.g. new generation). */
     dispose(world: RAPIER.World) {
         world.removeRigidBody(this.body);
         world.removeRigidBody(this.legL);

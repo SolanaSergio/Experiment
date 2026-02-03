@@ -21,6 +21,8 @@ export class NEATController {
     public MUTATION_RATE: number = 0.8;
     public ADD_NODE_RATE: number = 0.03;
     public ADD_CONN_RATE: number = 0.05;
+    public CULL_RATE: number = 0.5;
+    public ELITE_COUNT: number = 1; // Elites to keep per species (best practice: 1–2)
 
     constructor(inputSize: number, outputSize: number, populationSize: number) {
         this.populationSize = populationSize;
@@ -115,8 +117,8 @@ export class NEATController {
 
         // 3. Sort and Cull Species
         this.species.forEach(s => {
-            s.sortGenomes(); // Sorts by fitness, establishes new representative
-            s.cull(0.5);   // Kill bottom 50%
+            s.sortGenomes();
+            s.cull(this.CULL_RATE);
         });
 
         // 4. Remove stagnant species (optional, maybe later)
@@ -135,9 +137,9 @@ export class NEATController {
             // How many babies regarding global average?
             const offspringCount = Math.floor((s.averageFitness / totalAvgFitness) * this.populationSize) || 1;
 
-            // Elitism: Keep the champ
-            if (s.genomes.length > 5) {
-                nextGen.push(s.genomes[0].clone());
+            // Elitism: Keep top ELITE_COUNT per species (research best practice)
+            for (let e = 0; e < this.ELITE_COUNT && e < s.genomes.length; e++) {
+                nextGen.push(s.genomes[e].clone());
             }
 
             for (let i = 0; i < offspringCount; i++) {

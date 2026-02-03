@@ -7,6 +7,8 @@ interface Node {
     voltage: number;       // Membrane Potential
     lastSpikeTime: number; // For visualization
     fired: boolean;        // Did it spike in the last tick?
+    firedPrev: boolean;    // Did it spike in the previous tick? (for propagation)
+    refractoryTicksLeft: number; // Ticks until neuron can fire again (reduces burstiness)
     bias: number;
     incoming: Link[];
     depth: number;
@@ -24,12 +26,25 @@ export class Phenotype {
     public outputOrder: number[] = [];
     public triggerNodes: number[] = [];
 
+    // Real-time trace data for visualization (reused to avoid GC)
+    public lastTraceData: {
+        tick: number;
+        nodeFired: Map<number, boolean>;
+        activeConnections: { inNode: number; outNode: number; magnitude: number }[];
+    } = {
+        tick: 0,
+        nodeFired: new Map(),
+        activeConnections: []
+    };
+
     // LIF Parameters
     private DECAY = 0.85;      // Voltage decay per tick
     private THRESHOLD = 1.0;   // Firing threshold
     private RESTING = 0.0;     // Reset potential
+    private REFRACTORY_TICKS: number; // 0 = disabled
 
-    constructor(genome: Genome) {
+    constructor(genome: Genome, options?: { refractoryTicks?: number }) {
+        this.REFRACTORY_TICKS = options?.refractoryTicks ?? 0;
         // Build Nodes
         genome.nodes.forEach(ng => {
             this.nodes.set(ng.id, {
@@ -38,6 +53,8 @@ export class Phenotype {
                 voltage: this.RESTING,
                 lastSpikeTime: -1000,
                 fired: false,
+                firedPrev: false,
+                refractoryTicksLeft: 0,
                 bias: 0,
                 incoming: [],
                 depth: ng.type === NodeType.INPUT ? 0 : (ng.type === NodeType.OUTPUT ? 1 : 0.5)
@@ -70,12 +87,14 @@ export class Phenotype {
 
     // Returns array of 1s (fired) or 0s (didn't fire) for outputs
     activate(inputs: number[], timestamp: number): number[] {
-        // 1. Reset 'fired' state for Inputs and Decay Hidden/Output nodes
+        // 1. Save previous fired state, reset 'fired', decay, and update refractory
         this.triggerNodes.forEach(id => {
             const node = this.nodes.get(id);
             if (node) {
-                node.fired = false; // Reset spike flag before calculating new frame
-                node.voltage *= this.DECAY; // Leaky integration
+                node.firedPrev = node.fired;
+                node.fired = false;
+                node.voltage *= this.DECAY;
+                if (node.refractoryTicksLeft > 0) node.refractoryTicksLeft--;
             }
         });
 
@@ -97,6 +116,7 @@ export class Phenotype {
         // SAFE APPROACH: Calculate all injections first, then apply.
 
         const currentInjections = new Map<number, number>();
+        const activeConnections: { inNode: number; outNode: number; magnitude: number }[] = [];
 
         this.triggerNodes.forEach(id => {
             const node = this.nodes.get(id);
@@ -107,39 +127,21 @@ export class Phenotype {
             for (const link of node.incoming) {
                 const src = this.nodes.get(link.inNode);
                 if (src) {
+                    let contrib = 0;
                     if (src.type === NodeType.INPUT) {
                         // Inputs inject current continuously
-                        injection += src.voltage * link.weight * 0.5;
+                        contrib = src.voltage * link.weight * 0.5;
                     } else {
-                        // Hidden/Output injects into us?
-                        // We check if THEY spiked. 
-                        // But 'fired' was just reset to false for everyone!
-                        // PROBLEM: We lost the 'fired' state from the previous tick.
-                        // FIX: We rely on voltage > Threshold check *before* reset... but we already decayed.
-
-                        // Wait, we need to know if they fired LAST tick to affect THIS tick.
-                        // But we don't have that unless we double-buffer 'fired'.
-
-                        // ALTERNATIVE: Use voltage as continuous signal (Rate Based SNN).
-                        // If src.voltage > 0, inject.
-                        // But that defeats the purpose of "discrete spikes".
-
-                        // REAL SNN FIX: 
-                        // We need `firedLastTick` (stored) vs `firedThisTick` (computing).
-                        // Since we didn't add that property, let's cheat slightly:
-                        // We allow "Instant Propagation" in hierarchical order? No, not robust.
-
-                        // Let's assume we use continuous voltage for now for internal too, 
-                        // OR we assume we can read 'voltage' before it decays?
-
-                        // Let's use `voltage` as the carrier for now to get it working, 
-                        // but threshold logic handles the "Spike" visual.
-
-                        // Simply: Pre-synaptic voltage contributes to Post-synaptic voltage.
-                        // This effectively makes it a leaky integrator of voltage.
-                        // SNN-fication comes from the RESET.
-
-                        injection += src.voltage * link.weight * 0.2;
+                        // Use previous tick's spike state for propagation
+                        if (src.firedPrev) {
+                            contrib = link.weight * 0.8;  // Spike impulse
+                        }
+                    }
+                    injection += contrib;
+                    
+                    // Track active connections for visualization
+                    if (Math.abs(contrib) > 0.1) {
+                        activeConnections.push({ inNode: src.id, outNode: node.id, magnitude: contrib });
                     }
                 }
             }
@@ -153,17 +155,25 @@ export class Phenotype {
 
             node.voltage += currentInjections.get(id) || 0;
 
-            // Check Threshold
-            if (node.voltage > this.THRESHOLD) {
+            // Check Threshold (refractory period prevents burstiness)
+            const canFire = this.REFRACTORY_TICKS === 0 || node.refractoryTicksLeft === 0;
+            if (canFire && node.voltage > this.THRESHOLD) {
                 node.fired = true;
-                node.voltage = this.RESTING; // Hard Reset
+                node.voltage = this.RESTING;
                 node.lastSpikeTime = timestamp;
+                if (this.REFRACTORY_TICKS > 0) node.refractoryTicksLeft = this.REFRACTORY_TICKS;
             } else if (node.voltage < -2.0) {
                 node.voltage = -2.0; // Floor
             }
         });
 
-        // 5. Gather Outputs
+        // 5. Store trace data for visualization (reuse objects to avoid GC pressure)
+        this.lastTraceData.tick = timestamp;
+        this.lastTraceData.nodeFired.clear();
+        this.nodes.forEach((n, id) => this.lastTraceData.nodeFired.set(id, n.fired));
+        this.lastTraceData.activeConnections = activeConnections;
+
+        // 6. Gather Outputs
         return this.outputOrder.map(id => this.nodes.get(id)?.fired ? 1.0 : 0.0);
     }
 

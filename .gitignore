@@ -22,3 +22,8 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Debug / generated
+debug_deep.ts
+lint_error_log.txt
+server/brain_data.json

@@ -156,7 +156,7 @@ export const ControlPanel: React.FC<Props> = memo(({
                 <StatTile
                     label="Mutation Rate"
                     value={`${(stats.mutationRate * 100).toFixed(0)}%`}
-                    subValue={`Diversity: ${(stats.speciesDiversity * 100).toFixed(0)}%`}
+                    subValue={`${stats.speciesDiversity} species`}
                     color="#f59e0b"
                     icon={<Zap className="w-3 h-3 text-amber-400" />}
                 />

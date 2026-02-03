@@ -2,6 +2,9 @@ import RAPIER from '@dimforge/rapier2d-compat';
 import { Creature } from './Creature';
 import { PhysicsWorld } from './PhysicsWorld';
 import { NEATController } from '../neat/NEATController';
+import { HiveMind } from './HiveMind';
+import type { SimulationConfig } from './SimulationConfig';
+import { DEFAULT_CONFIG } from './SimulationConfig';
 
 export interface SimulationStats {
     generation: number;
@@ -22,19 +25,28 @@ export interface GenerationRecord {
     best: number;
     avg: number;
     worst: number;
+    median: number;
+    p90: number;
+    p10: number;
     diversity: number;
     avgNodes: number;
     avgConnections: number;
+    topologyChange: boolean;
 }
 
 export class Simulation {
     physics: PhysicsWorld;
     creatures: Creature[] = [];
-    populationSize: number = 50;
     generation: number = 1;
 
     // NEAT Controller
     neat: NEATController;
+
+    // HiveMind (ES) Controller
+    hiveMind: HiveMind;
+
+    // Configuration
+    config: SimulationConfig = { ...DEFAULT_CONFIG };
 
     bestFitness: number = 0;
     avgFitness: number = 0;
@@ -51,11 +63,30 @@ export class Simulation {
     constructor() {
         this.physics = new PhysicsWorld();
         // 13 Inputs, 4 Outputs (TargetAngleL, TargetAngleR, StrengthL, StrengthR)
-        this.neat = new NEATController(13, 4, this.populationSize);
+        this.neat = new NEATController(13, 4, this.config.populationSize);
+        this.hiveMind = new HiveMind(13, 4);
+        this.applyConfigToNEAT();
+    }
+
+    setConfig(partial: Partial<SimulationConfig>) {
+        this.config = { ...this.config, ...partial };
+        this.applyConfigToNEAT();
+    }
+
+    private applyConfigToNEAT() {
+        this.neat.MUTATION_RATE = this.config.mutationRate;
+        this.neat.ADD_NODE_RATE = this.config.addNodeRate;
+        this.neat.ADD_CONN_RATE = this.config.addConnectionRate;
+        this.neat.COMPATIBILITY_THRESHOLD = this.config.compatibilityThreshold;
+        this.neat.CULL_RATE = this.config.cullRate;
+        this.neat.ELITE_COUNT = this.config.eliteCount;
+
+        this.hiveMind.learningRate = this.config.hiveMindLearningRate;
+        this.hiveMind.sigma = this.config.hiveMindSigma;
     }
 
     async init() {
-        await this.physics.init();
+        await this.physics.init(this.config);
         this.initWorld();
 
         const loaded = await this.loadHiveMind();
@@ -69,13 +100,24 @@ export class Simulation {
         }
     }
 
-    // Main Loop
+    // Main Loop - IMPORTANT: Update creatures BEFORE physics step to avoid Rapier re-entrancy issues
     update() {
         if (!this.isRunning || !this.physics.world) return;
 
-        this.physics.step();
+        try {
+            // First: Update creatures (raycasts, neural processing, motor control)
+            // This must happen BEFORE physics.step() to avoid "recursive use" errors in Rapier
+            this.creatures.forEach(c => {
+                if (!c.isDead) {
+                    c.update(this.physics.world!);
+                }
+            });
 
-        this.creatures.forEach(c => c.update(this.physics.world!));
+            // Then: Step the physics simulation
+            this.physics.step();
+        } catch (e) {
+            console.warn('Physics update error:', e);
+        }
     }
 
     toggleRunning() {
@@ -90,7 +132,8 @@ export class Simulation {
             brain: this.neat.exportState(),
             generation: this.generation,
             bestFitness: this.bestFitness,
-            history: this.fitnessHistory
+            history: this.fitnessHistory,
+            config: this.config
         };
 
         try {
@@ -122,6 +165,11 @@ export class Simulation {
             this.generation = data.generation || 1;
             this.bestFitness = data.bestFitness || 0;
             this.fitnessHistory = data.history || [];
+
+            if (data.config) {
+                this.config = { ...DEFAULT_CONFIG, ...data.config };
+                this.applyConfigToNEAT();
+            }
 
             this.neat.importState(data.brain);
             return true;
@@ -169,19 +217,28 @@ export class Simulation {
                 .setCollisionGroups(0x00010002);
             this.physics.world.createCollider(col, body);
         }
+
+        // Track 3: Mixed obstacles (research: terrain variety improves robustness)
+        for (let i = 0; i < 5; i++) {
+            const x = 5200 + i * 320;
+            const height = 20 + (i % 2) * 10;
+            const bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(x, 640 - height / 2);
+            const body = this.physics.world.createRigidBody(bodyDesc);
+            const col = RAPIER.ColliderDesc.cuboid(40, height / 2)
+                .setFriction(0.9)
+                .setCollisionGroups(0x00010002);
+            this.physics.world.createCollider(col, body);
+        }
     }
 
     spawnGeneration(previousCreatures?: Creature[]) {
         if (!this.physics.world) return;
 
-        // Evolutionary Strategy
         if (previousCreatures && previousCreatures.length > 0) {
-            // Assign fitness to genomes
             previousCreatures.forEach(c => {
                 c.genome.fitness = c.fitness;
             });
 
-            // Sort to find best for stats
             previousCreatures.sort((a, b) => b.fitness - a.fitness);
 
             this.bestFitness = previousCreatures[0].fitness;
@@ -189,8 +246,6 @@ export class Simulation {
             this.allTimeBest = Math.max(this.allTimeBest, this.bestFitness);
             this.fitnessHistory.push(this.bestFitness);
 
-            // Record Stats
-            // Nodes / Connections
             let totalNodes = 0;
             let totalConns = 0;
             previousCreatures.forEach(c => {
@@ -198,44 +253,80 @@ export class Simulation {
                 totalConns += c.genome.connections.filter(con => con.enabled).length;
             });
 
+            const sorted = previousCreatures.map(c => c.fitness).sort((a, b) => a - b);
+            const median = sorted[Math.floor(sorted.length / 2)];
+            const p10 = sorted[Math.floor(sorted.length * 0.1)];
+            const p90 = sorted[Math.floor(sorted.length * 0.9)];
+
+            const diversity = this.config.useHiveMind ? 1 : this.neat.species.length;
+
+            const prevRecord = this.generationRecords[this.generationRecords.length - 1];
+            const prevAvgNodes = prevRecord ? prevRecord.avgNodes : 0;
+            const prevAvgConns = prevRecord ? prevRecord.avgConnections : 0;
+            const currentAvgNodes = totalNodes / previousCreatures.length;
+            const currentAvgConns = totalConns / previousCreatures.length;
+            const topologyChange = Math.abs(currentAvgNodes - prevAvgNodes) > 0.1 ||
+                                   Math.abs(currentAvgConns - prevAvgConns) > 0.5;
+
             this.generationRecords.push({
                 gen: this.generation,
                 best: this.bestFitness,
                 avg: this.avgFitness,
                 worst: previousCreatures[previousCreatures.length - 1].fitness,
-                diversity: this.neat.species.length,
-                avgNodes: totalNodes / previousCreatures.length,
-                avgConnections: totalConns / previousCreatures.length
+                median,
+                p90,
+                p10,
+                diversity,
+                avgNodes: currentAvgNodes,
+                avgConnections: currentAvgConns,
+                topologyChange
             });
 
-            // Evolve NEAT
-            this.neat.evolve();
+            if (this.config.useHiveMind) {
+                const results = previousCreatures.map(c => ({ id: c.id, fitness: c.fitness }));
+                this.hiveMind.updateFromRollouts(results);
+                this.hiveMind.proposeTopologyMutation();
+            } else {
+                this.neat.evolve();
+            }
 
             this.generation++;
 
-            // Auto-Save every generation (or every 5 if too heavy, but JSON is small for now)
-            this.saveHiveMind().then(() => {
-                // Optional: Flash UI or log
-            });
+            this.saveHiveMind().then(() => {});
 
-            // Cleanup
             previousCreatures.forEach(c => c.dispose(this.physics.world!));
         }
 
         this.creatures = [];
 
-        // Determine if we are starting fresh or from evolved genomes
-        // neat.genomes has the new population ready
-        const genomes = this.neat.genomes;
+        const SPAWN_SPACING = this.config.spawnSpacing;
+        const SPAWN_LANES = 5;
+        const LANE_OFFSET = 20;
 
-        for (let i = 0; i < genomes.length; i++) {
-            const genome = genomes[i];
-            const c = new Creature(this.physics.world, 120, 550, genome);
-            if (i === 0 && previousCreatures) {
-                // Mark the first one as Elite/Champ for visual flair if desired (approximation)
-                c.isElite = true;
+        if (this.config.useHiveMind) {
+            for (let i = 0; i < this.config.populationSize; i++) {
+                const creatureId = `hm-${this.generation}-${i}`;
+                const genome = this.hiveMind.getWorkerGenome(creatureId);
+                const lane = i % SPAWN_LANES;
+                const spawnX = 120 + (i * SPAWN_SPACING);
+                const spawnY = 550 + (lane - SPAWN_LANES / 2) * LANE_OFFSET;
+                const c = new Creature(this.physics.world, spawnX, spawnY, genome, this.config);
+                c.id = creatureId;
+                this.creatures.push(c);
             }
-            this.creatures.push(c);
+        } else {
+            const genomes = this.neat.genomes;
+            for (let i = 0; i < genomes.length; i++) {
+                const genome = genomes[i];
+                const lane = i % SPAWN_LANES;
+                const spawnX = 120 + (i * SPAWN_SPACING);
+                const spawnY = 550 + (lane - SPAWN_LANES / 2) * LANE_OFFSET;
+                const c = new Creature(this.physics.world, spawnX, spawnY, genome, this.config);
+                if (i === 0 && previousCreatures) {
+                    c.isElite = true;
+                }
+                this.creatures.push(c);
+            }
         }
     }
 
@@ -245,17 +336,16 @@ export class Simulation {
         const avgSpeed = alive.reduce((a, c) => a + c.speed, 0) / (alive.length || 1);
         const topSpeed = Math.max(...this.creatures.map(c => c.speed), 0);
 
-        // Approximate diversity by species count
-        const diversity = this.neat.species.length;
+        const diversity = this.config.useHiveMind ? 1 : this.neat.species.length;
 
         return {
             generation: this.generation,
             bestFitness: this.bestFitness,
             avgFitness: this.avgFitness,
             aliveCount: alive.length,
-            totalPopulation: this.populationSize,
-            eliteCount: 1,
-            mutationRate: this.neat.MUTATION_RATE,
+            totalPopulation: this.config.populationSize,
+            eliteCount: this.config.useHiveMind ? 0 : 1,
+            mutationRate: this.config.useHiveMind ? this.hiveMind.sigma : this.neat.MUTATION_RATE,
             speciesDiversity: diversity,
             avgEnergy,
             avgSpeed,
